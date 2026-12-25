@@ -1,0 +1,180 @@
+namespace portwatch
+
+@derive(Eq, Show)
+pub struct PortEntry {
+    port: u64,
+    pid: u64,
+    process: str,
+    user: str,
+    address: str,
+}
+
+fn split_ws(line: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let parts = line.split(" ")
+    for p in parts {
+        let t = p.trim()
+        if !t.is_empty() {
+            out.push(t)
+        }
+    }
+    out
+}
+
+fn extract_port(addr: str) -> Option<u64> {
+    // Handles formats like "*:3000", "127.0.0.1:8080", "[::1]:5173"
+    let parts = addr.split(":")
+    if parts.len() < 2 {
+        return .None
+    }
+    let last = parts[parts.len() - 1].trim()
+    let parsed = try {
+        Option.Some(std.num.parse_u64(last)?)
+    } catch {
+        std.Malformed { .. } => Option.None,
+        std.Overflow { .. } => Option.None,
+    }
+    parsed
+}
+
+pub fn parse_lsof_output(raw: str) -> Vec<PortEntry> {
+    let entries = Vec.new<PortEntry>()
+    let seen = Set.new<str>()
+    let lines = raw.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() || line.starts_with("COMMAND") {
+            continue
+        }
+        let cols = split_ws(line)
+        // Expected lsof -nP -iTCP -sTCP:LISTEN columns:
+        // COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME (LISTEN)
+        if cols.len() < 9 {
+            continue
+        }
+        let process = cols[0].clone()
+        let pid_opt: Option<u64> = try {
+            .Some(std.num.parse_u64(cols[1])?)
+        } catch {
+            std.Malformed { .. } => .None,
+            std.Overflow { .. } => .None,
+        }
+        let .Some(pid) = pid_opt else { continue }
+        let user = cols[2].clone()
+
+        // Find the NAME column (right before "(LISTEN)" if present, else cols[8])
+        let addr_idx = if cols.len() >= 10 && cols[cols.len() - 1] == "(LISTEN)" {
+            cols.len() - 2
+        } else {
+            8
+        }
+        let address = cols[addr_idx].clone()
+        let .Some(port) = extract_port(address) else { continue }
+
+        let dedup_key = "$port:$pid"
+        if seen.contains(dedup_key) {
+            continue
+        }
+        seen.insert(move dedup_key)
+        entries.push(PortEntry { port, pid, process, user, address })
+    }
+
+    entries.sort_by { (a: PortEntry, b: PortEntry) -> std.Ordering =>
+        if a.port < b.port {
+            .Less
+        } else if a.port > b.port {
+            .Greater
+        } else if a.pid < b.pid {
+            .Less
+        } else if a.pid > b.pid {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    entries
+}
+
+pub fn scan_ports() -> Vec<PortEntry> needs { std.sys.Process } {
+    let args = Vec.new<str>()
+    args.push("-nP")
+    args.push("-iTCP")
+    args.push("-sTCP:LISTEN")
+    let cmd = std.sys.Command {
+        program: "/usr/sbin/lsof",
+        args,
+        cwd: "",
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: 5000000000,
+    }
+    let out = try {
+        let res = std.sys.Process.run_status(cmd)?
+        parse_lsof_output(res.stdout)
+    } catch {
+        std.sys.IoError { .. } => Vec.new<PortEntry>(),
+    }
+    out
+}
+
+pub fn kill_process(pid: u64) -> str needs { std.sys.Process } {
+    try {
+        std.sys.Process.kill(pid, 15)?
+        "Sent SIGTERM to PID $pid"
+    } catch {
+        std.os.Errno { .. } => "Failed to kill PID $pid (permission denied or already exited)"
+    }
+}
+
+pub fn copy_url(port: u64) -> str needs { std.sys.Process } {
+    let url = "http://localhost:$port"
+    let args = Vec.new<str>()
+    args.push("-c")
+    args.push("printf '%s' '$url' | pbcopy")
+    let cmd = std.sys.Command {
+        program: "/bin/sh",
+        args,
+        cwd: "",
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: 2000000000,
+    }
+    try {
+        let _ = std.sys.Process.run_status(cmd)?
+        "Copied $url"
+    } catch {
+        std.sys.IoError { .. } => "Failed to copy URL"
+    }
+}
+
+pub fn open_url(port: u64) -> str needs { std.sys.Process } {
+    let url = "http://localhost:$port"
+    let args = Vec.new<str>()
+    args.push(url.clone())
+    let cmd = std.sys.Command {
+        program: "/usr/bin/open",
+        args,
+        cwd: "",
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: 2000000000,
+    }
+    try {
+        let _ = std.sys.Process.run_status(cmd)?
+        "Opened $url"
+    } catch {
+        std.sys.IoError { .. } => "Failed to open $url"
+    }
+}
+
+test "parse_lsof_output parses and sorts listening ports" {
+    let sample = "COMMAND   PID USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME\nnode    12345 Alex   23u  IPv6 0x1234567890abcdef      0t0  TCP [::1]:5173 (LISTEN)\npython3  9999 Alex    4u  IPv4 0xabcdef1234567890      0t0  TCP 127.0.0.1:3000 (LISTEN)\nnode    12345 Alex   24u  IPv4 0x1234567890abcde0      0t0  TCP 127.0.0.1:5173 (LISTEN)\n"
+    let parsed = parse_lsof_output(sample)
+    assert parsed.len() == 2
+    assert parsed[0].port == 3000
+    assert parsed[0].pid == 9999
+    assert parsed[0].process == "python3"
+    assert parsed[1].port == 5173
+    assert parsed[1].pid == 12345
+    assert parsed[1].process == "node"
+}

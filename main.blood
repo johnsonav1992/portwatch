@@ -1,0 +1,238 @@
+namespace portwatch
+
+@derive(Eq)
+pub enum Msg {
+    Refresh,
+    Tick,
+    ToggleAuto,
+    SetFilter(str),
+    Copy(u64),
+    Open(u64),
+    Kill(u64),
+}
+
+pub struct AppState {
+    entries: Vec<PortEntry>,
+    filter: str,
+    status: str,
+    auto_refresh: bool = false,
+}
+
+fn matches_filter(entry: PortEntry, query: str) -> bool {
+    let q = query.trim()
+    if q.is_empty() {
+        return true
+    }
+    let port_str = "${entry.port}"
+    let pid_str = "${entry.pid}"
+    port_str.contains(q) || pid_str.contains(q) || entry.process.contains(q) || entry.user.contains(q) || entry.address.contains(q)
+}
+
+fn filtered_entries(entries: Vec<PortEntry>, query: str) -> Vec<PortEntry> {
+    let out = Vec.new<PortEntry>()
+    for e in entries {
+        if matches_filter(e, query) {
+            out.push(e.clone())
+        }
+    }
+    out
+}
+
+fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let bg_root = ui.Color.srgb(18, 20, 26, 1.0)
+    let bg_card = ui.Color.srgb(28, 31, 40, 1.0)
+    let bg_badge = ui.Color.srgb(38, 64, 112, 1.0)
+    let border_card = ui.Color.srgb(48, 53, 68, 1.0)
+    let text_primary = ui.Color.srgb(240, 243, 249, 1.0)
+    let text_muted = ui.Color.srgb(154, 163, 180, 1.0)
+    let text_port = ui.Color.srgb(138, 188, 255, 1.0)
+
+    let btn_bg = ui.Color.srgb(42, 47, 60, 1.0)
+    let btn_hover = ui.Color.srgb(56, 63, 80, 1.0)
+    let btn_danger = ui.Color.srgb(122, 36, 44, 1.0)
+    let btn_danger_hover = ui.Color.srgb(156, 44, 54, 1.0)
+
+    let root_st = v.style(ui.Style {
+        bg: .Some(bg_root),
+        pad: ui.Insets { left: 16.0, top: 16.0, right: 16.0, bottom: 14.0, specified: true },
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(text_primary),
+        font: ui.Font { size_pt: 20.0, face: ui.FACE_BOLD, explicit_face: true, ..ui.Font.body() },
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(text_muted),
+        font: ui.Font { size_pt: 12.5, ..ui.Font.body() },
+    })
+    let name_st = v.style(ui.Style {
+        color: .Some(text_primary),
+        font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD, explicit_face: true, ..ui.Font.body() },
+    })
+    let port_badge_st = v.style(ui.Style {
+        bg: .Some(bg_badge),
+        color: .Some(text_port),
+        radius: 6.0,
+        pad: ui.Insets { left: 10.0, top: 4.0, right: 10.0, bottom: 4.0, specified: true },
+        font: ui.Font { size_pt: 13.5, face: ui.FACE_TABULAR_MONO, explicit_face: true, ..ui.Font.body() },
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(bg_card),
+        border: .Some(border_card),
+        border_w: 1.0,
+        radius: 10.0,
+        pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 10.0, specified: true },
+    })
+    let action_btn_st = v.style(ui.Style {
+        bg: .Some(btn_bg),
+        hover_bg: .Some(btn_hover),
+        color: .Some(text_primary),
+        radius: 6.0,
+        pad: ui.Insets { left: 10.0, top: 5.0, right: 10.0, bottom: 5.0, specified: true },
+        font: ui.Font { size_pt: 12.5, ..ui.Font.body() },
+    })
+    let kill_btn_st = v.style(ui.Style {
+        bg: .Some(btn_danger),
+        hover_bg: .Some(btn_danger_hover),
+        color: .Some(text_primary),
+        radius: 6.0,
+        pad: ui.Insets { left: 10.0, top: 5.0, right: 10.0, bottom: 5.0, specified: true },
+        font: ui.Font { size_pt: 12.5, ..ui.Font.body() },
+    })
+    let field_st = v.style(ui.Style {
+        bg: .Some(bg_card),
+        border: .Some(border_card),
+        border_w: 1.0,
+        radius: 8.0,
+        color: .Some(text_primary),
+        pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 6.0, specified: true },
+    })
+
+    let visible = filtered_entries(s.entries, s.filter)
+    let total_count = s.entries.len()
+    let shown_count = visible.len()
+
+    v.col("root", ui.Box { style: root_st, w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
+        // Header row
+        v.row("header", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.col("title_col", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+                v.text("title", "PortWatch", title_st)
+                v.text("subtitle", "Listening TCP ports on macOS ($shown_count of $total_count)", muted_st)
+            }
+            v.row("controls", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                ui.kit.switch(mut v, "auto_toggle", "Auto 3s", s.auto_refresh, Msg.ToggleAuto, .Dark)
+                v.button_styled("refresh_btn", "Refresh", action_btn_st, Msg.Refresh)
+            }
+        }
+
+        // Filter input
+        v.field(
+            "filter",
+            "Filter by port, process, PID, or address...",
+            s.filter,
+            ui.FieldSpec { style: field_st },
+            { move text: str => Msg.SetFilter(move text) },
+        )
+
+        // Scrollable port list
+        v.scroll("list_scroll", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+            if visible.is_empty() {
+                v.col("empty_card", ui.Box { style: card_st, w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                    v.text("empty_txt", "No listening TCP ports match your filter.", muted_st)
+                }
+            } else {
+                for i in 0..visible.len() {
+                    let e = visible[i]
+                    let row_key = "row_${e.port}_${e.pid}"
+                    v.row(row_key, ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.row("left", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                            v.text("port", ":${e.port}", port_badge_st)
+                            v.col("meta", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+                                v.text("proc", "${e.process}", name_st)
+                                v.text("details", "PID ${e.pid} · ${e.user} · ${e.address}", muted_st)
+                            }
+                        }
+                        v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            v.button_styled("copy", "Copy", action_btn_st, Msg.Copy(e.port))
+                            v.button_styled("open", "Open", action_btn_st, Msg.Open(e.port))
+                            v.button_styled("kill", "Kill", kill_btn_st, Msg.Kill(e.pid))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Status footer
+        v.row("footer", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.text("status", s.status, muted_st)
+            v.text("brand", "Built with Blood + Metal", muted_st)
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { ui.WindowHost } {
+        let initial = scan_ports()
+        let count = initial.len()
+        let state = AppState {
+            entries: move initial,
+            filter: "",
+            status: "Found $count listening ports",
+            auto_refresh: false,
+        }
+        ui.app.run(
+            "PortWatch",
+            760.0,
+            520.0,
+            move state,
+            draw,
+            { (mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () =>
+                match move msg {
+                    Msg.Refresh => {
+                        s.entries = scan_ports()
+                        s.status = "Refreshed (${s.entries.len()} listening ports)"
+                    },
+                    Msg.Tick => {
+                        if s.auto_refresh {
+                            s.entries = scan_ports()
+                            s.status = "Auto-refreshed (${s.entries.len()} listening ports)"
+                            cmds.after(std.time.seconds(3), Msg.Tick)
+                        }
+                    },
+                    Msg.ToggleAuto => {
+                        s.auto_refresh = !s.auto_refresh
+                        if s.auto_refresh {
+                            s.status = "Auto-refresh enabled (every 3s)"
+                            cmds.after(std.time.seconds(3), Msg.Tick)
+                        } else {
+                            s.status = "Auto-refresh paused"
+                        }
+                    },
+                    Msg.SetFilter(q) => {
+                        s.filter = move q
+                    },
+                    Msg.Copy(port) => {
+                        s.status = copy_url(port)
+                    },
+                    Msg.Open(port) => {
+                        s.status = open_url(port)
+                    },
+                    Msg.Kill(pid) => {
+                        s.status = kill_process(pid)
+                        s.entries = scan_ports()
+                    },
+                }
+            },
+        )
+        }
+    }
+}
+
+test "matches_filter matches port, process, and pid" {
+    let e = PortEntry { port: 5173, pid: 4242, process: "node", user: "Alex", address: "127.0.0.1:5173" }
+    assert matches_filter(e, "")
+    assert matches_filter(e, "5173")
+    assert matches_filter(e, "node")
+    assert matches_filter(e, "4242")
+    assert !matches_filter(e, "postgres")
+}
