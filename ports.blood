@@ -1,5 +1,27 @@
 namespace portwatch
 
+@derive(Copy, Eq, Show)
+pub enum PortCategory {
+    Dev,
+    Database,
+    System,
+}
+
+@derive(Copy, Eq, Show)
+pub enum PortFilter {
+    All,
+    Dev,
+    Database,
+    System,
+}
+
+@derive(Copy, Eq, Show)
+pub enum SortMode {
+    Port,
+    Name,
+    Pid,
+}
+
 @derive(Eq, Show)
 pub struct PortEntry {
     port: u64,
@@ -7,6 +29,102 @@ pub struct PortEntry {
     process: str,
     user: str,
     address: str,
+}
+
+pub fn classify_port(entry: PortEntry) -> PortCategory {
+    let p = entry.port
+    let name = entry.process
+    // Databases: well-known ports or daemon names
+    if p == 5432 || p == 3306 || p == 6379 || p == 27017 || p == 9200 || p == 5984
+        || name.contains("postgres") || name.contains("redis") || name.contains("mongod") || name.contains("mysql")
+    {
+        return .Database
+    }
+    // Dev / Web servers: common dev port ranges or runtimes
+    if (p >= 3000 && p <= 3999) || (p >= 4000 && p <= 4999) || (p >= 5100 && p <= 5999)
+        || (p >= 8000 && p <= 8999) || (p >= 9000 && p <= 9999) || p == 80 || p == 443
+        || name.contains("node") || name.contains("vite") || name.contains("bun")
+        || name.contains("python") || name.contains("ruby") || name.contains("cargo")
+        || name.contains("next") || name.contains("deno") || name.contains("go")
+    {
+        return .Dev
+    }
+    .System
+}
+
+pub fn format_host(addr: str) -> str {
+    if addr.starts_with("*:") || addr.starts_with("0.0.0.0:") || addr.starts_with("[::]:") {
+        return "all interfaces"
+    }
+    if addr.starts_with("127.0.0.1:") {
+        return "localhost"
+    }
+    if addr.starts_with("[::1]:") {
+        return "localhost (IPv6)"
+    }
+    let parts = addr.split(":")
+    if parts.len() >= 2 {
+        return parts[0].clone()
+    }
+    addr.clone()
+}
+
+pub fn matches_query(entry: PortEntry, query: str) -> bool {
+    let q = query.trim()
+    if q.is_empty() {
+        return true
+    }
+    let port_str = "${entry.port}"
+    let pid_str = "${entry.pid}"
+    port_str.contains(q)
+        || pid_str.contains(q)
+        || entry.process.contains(q)
+        || entry.user.contains(q)
+        || entry.address.contains(q)
+}
+
+fn matches_category(entry: PortEntry, f: PortFilter) -> bool {
+    match f {
+        .All => true,
+        .Dev => classify_port(entry) == .Dev,
+        .Database => classify_port(entry) == .Database,
+        .System => classify_port(entry) == .System,
+    }
+}
+
+pub fn filter_and_sort(entries: Vec<PortEntry>, category: PortFilter, query: str, sort: SortMode) -> Vec<PortEntry> {
+    let out = Vec.new<PortEntry>()
+    for e in entries {
+        if matches_category(e, category) && matches_query(e, query) {
+            out.push(e.clone())
+        }
+    }
+    out.sort_by { (a: PortEntry, b: PortEntry) -> std.Ordering =>
+        match sort {
+            .Port => {
+                if a.port < b.port { .Less }
+                else if a.port > b.port { .Greater }
+                else if a.pid < b.pid { .Less }
+                else if a.pid > b.pid { .Greater }
+                else { .Equal }
+            },
+            .Name => {
+                if a.process < b.process { .Less }
+                else if a.process > b.process { .Greater }
+                else if a.port < b.port { .Less }
+                else if a.port > b.port { .Greater }
+                else { .Equal }
+            },
+            .Pid => {
+                if a.pid < b.pid { .Less }
+                else if a.pid > b.pid { .Greater }
+                else if a.port < b.port { .Less }
+                else if a.port > b.port { .Greater }
+                else { .Equal }
+            },
+        }
+    }
+    out
 }
 
 fn split_ws(line: str) -> Vec<str> {
@@ -177,4 +295,36 @@ test "parse_lsof_output parses and sorts listening ports" {
     assert parsed[1].port == 5173
     assert parsed[1].pid == 12345
     assert parsed[1].process == "node"
+}
+
+test "classify_port categorizes dev, database, and system ports" {
+    let web = PortEntry { port: 5173, pid: 100, process: "node", user: "Alex", address: "127.0.0.1:5173" }
+    let db = PortEntry { port: 5432, pid: 200, process: "postgres", user: "Alex", address: "127.0.0.1:5432" }
+    let sys = PortEntry { port: 7000, pid: 300, process: "ControlCenter", user: "Alex", address: "*:7000" }
+    assert classify_port(web) == PortCategory.Dev
+    assert classify_port(db) == PortCategory.Database
+    assert classify_port(sys) == PortCategory.System
+}
+
+test "filter_and_sort filters by category and query and sorts by name" {
+    let items = Vec.new<PortEntry>()
+    items.push(PortEntry { port: 5173, pid: 100, process: "vite", user: "Alex", address: "127.0.0.1:5173" })
+    items.push(PortEntry { port: 3000, pid: 101, process: "bun", user: "Alex", address: "127.0.0.1:3000" })
+    items.push(PortEntry { port: 5432, pid: 200, process: "postgres", user: "Alex", address: "127.0.0.1:5432" })
+
+    let dev_only = filter_and_sort(items, PortFilter.Dev, "", SortMode.Name)
+    assert dev_only.len() == 2
+    assert dev_only[0].process == "bun"
+    assert dev_only[1].process == "vite"
+
+    let db_only = filter_and_sort(items, PortFilter.Database, "5432", SortMode.Port)
+    assert db_only.len() == 1
+    assert db_only[0].process == "postgres"
+}
+
+test "format_host makes bind addresses human-readable" {
+    assert format_host("*:3000") == "all interfaces"
+    assert format_host("127.0.0.1:5173") == "localhost"
+    assert format_host("[::1]:8080") == "localhost (IPv6)"
+    assert format_host("192.168.1.5:9000") == "192.168.1.5"
 }
