@@ -100,7 +100,7 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
 
     let root_st = v.style(ui.Style {
         bg: .Some(bg_root),
-        pad: ui.Insets { left: 18.0, top: 16.0, right: 18.0, bottom: 14.0, specified: true },
+        pad: ui.Insets { left: 18.0, top: 42.0, right: 18.0, bottom: 14.0, specified: true },
     })
     let toolbar_st = v.style(ui.Style {
         bg: .Some(bg_panel),
@@ -313,7 +313,6 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
         // Status Footer
         v.row("footer", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
             v.text("status", s.status, muted_st)
-            v.text("brand", "Blood + Metal", muted_st)
         }
     }
 }
