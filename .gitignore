@@ -8,3 +8,5 @@
 *.obj
 /portwatch
 /portwatch
+/PortWatch.app/
+assets/*.iconset/
