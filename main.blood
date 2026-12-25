@@ -6,55 +6,108 @@ pub enum Msg {
     Tick,
     ToggleAuto,
     SetFilter(str),
+    SetCategory(PortFilter),
+    CycleSort,
+    ClearFilters,
     Copy(u64),
     Open(u64),
-    Kill(u64),
+    ArmKill(u64),
+    CancelKill,
+    ConfirmKill(u64),
 }
 
 pub struct AppState {
     entries: Vec<PortEntry>,
     filter: str,
+    category: PortFilter = .All,
+    sort: SortMode = .Port,
+    confirm_kill_pid: Option<u64> = .None,
     status: str,
     auto_refresh: bool = false,
 }
 
-fn matches_filter(entry: PortEntry, query: str) -> bool {
-    let q = query.trim()
-    if q.is_empty() {
-        return true
+pub fn next_sort_mode(mode: SortMode) -> SortMode {
+    match mode {
+        .Port => .Name,
+        .Name => .Pid,
+        .Pid => .Port,
     }
-    let port_str = "${entry.port}"
-    let pid_str = "${entry.pid}"
-    port_str.contains(q) || pid_str.contains(q) || entry.process.contains(q) || entry.user.contains(q) || entry.address.contains(q)
 }
 
-fn filtered_entries(entries: Vec<PortEntry>, query: str) -> Vec<PortEntry> {
-    let out = Vec.new<PortEntry>()
-    for e in entries {
-        if matches_filter(e, query) {
-            out.push(e.clone())
-        }
+pub fn sort_label(mode: SortMode) -> str {
+    match mode {
+        .Port => "Sort: Port",
+        .Name => "Sort: Name",
+        .Pid => "Sort: PID",
     }
-    out
+}
+
+pub fn category_tag(cat: PortCategory) -> str {
+    match cat {
+        .Dev => "DEV",
+        .Database => "DB",
+        .System => "SYS",
+    }
+}
+
+pub fn arm_kill(mut s: AppState, pid: u64) {
+    s.confirm_kill_pid = .Some(pid)
+    s.status = "Click Confirm Kill to send SIGTERM to PID $pid"
+}
+
+pub fn cancel_kill(mut s: AppState) {
+    s.confirm_kill_pid = .None
+    s.status = "Kill cancelled"
+}
+
+pub fn reset_filters(mut s: AppState) {
+    s.filter = ""
+    s.category = .All
+    s.status = "Cleared filters"
 }
 
 fn draw(s: AppState, mut v: ui.View<Msg>) {
-    let bg_root = ui.Color.srgb(18, 20, 26, 1.0)
-    let bg_card = ui.Color.srgb(28, 31, 40, 1.0)
-    let bg_badge = ui.Color.srgb(38, 64, 112, 1.0)
-    let border_card = ui.Color.srgb(48, 53, 68, 1.0)
-    let text_primary = ui.Color.srgb(240, 243, 249, 1.0)
-    let text_muted = ui.Color.srgb(154, 163, 180, 1.0)
-    let text_port = ui.Color.srgb(138, 188, 255, 1.0)
+    let bg_root = ui.Color.srgb(15, 17, 23, 1.0)
+    let bg_panel = ui.Color.srgb(22, 25, 34, 1.0)
+    let bg_card = ui.Color.srgb(26, 30, 41, 1.0)
+    let border_subtle = ui.Color.srgb(44, 50, 66, 1.0)
+    let border_accent = ui.Color.srgb(66, 133, 244, 0.55)
 
-    let btn_bg = ui.Color.srgb(42, 47, 60, 1.0)
-    let btn_hover = ui.Color.srgb(56, 63, 80, 1.0)
-    let btn_danger = ui.Color.srgb(122, 36, 44, 1.0)
-    let btn_danger_hover = ui.Color.srgb(156, 44, 54, 1.0)
+    let text_primary = ui.Color.srgb(242, 245, 251, 1.0)
+    let text_secondary = ui.Color.srgb(180, 189, 206, 1.0)
+    let text_muted = ui.Color.srgb(132, 142, 162, 1.0)
+
+    let dev_bg = ui.Color.srgb(28, 62, 118, 1.0)
+    let dev_fg = ui.Color.srgb(134, 194, 255, 1.0)
+    let db_bg = ui.Color.srgb(74, 42, 116, 1.0)
+    let db_fg = ui.Color.srgb(206, 164, 255, 1.0)
+    let sys_bg = ui.Color.srgb(44, 50, 64, 1.0)
+    let sys_fg = ui.Color.srgb(186, 196, 214, 1.0)
+
+    let pill_bg = ui.Color.srgb(32, 37, 49, 1.0)
+    let pill_hover = ui.Color.srgb(44, 51, 68, 1.0)
+    let pill_active_bg = ui.Color.srgb(43, 98, 198, 1.0)
+    let pill_active_hover = ui.Color.srgb(55, 114, 218, 1.0)
+
+    let btn_bg = ui.Color.srgb(38, 44, 58, 1.0)
+    let btn_hover = ui.Color.srgb(52, 60, 78, 1.0)
+    let btn_open_bg = ui.Color.srgb(28, 76, 134, 1.0)
+    let btn_open_hover = ui.Color.srgb(38, 94, 162, 1.0)
+    let btn_danger = ui.Color.srgb(126, 36, 46, 1.0)
+    let btn_danger_hover = ui.Color.srgb(164, 44, 56, 1.0)
+    let btn_confirm_bg = ui.Color.srgb(196, 42, 54, 1.0)
+    let btn_confirm_hover = ui.Color.srgb(220, 56, 68, 1.0)
 
     let root_st = v.style(ui.Style {
         bg: .Some(bg_root),
-        pad: ui.Insets { left: 16.0, top: 16.0, right: 16.0, bottom: 14.0, specified: true },
+        pad: ui.Insets { left: 18.0, top: 16.0, right: 18.0, bottom: 14.0, specified: true },
+    })
+    let toolbar_st = v.style(ui.Style {
+        bg: .Some(bg_panel),
+        border: .Some(border_subtle),
+        border_w: 1.0,
+        radius: 12.0,
+        pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 10.0, specified: true },
     })
     let title_st = v.style(ui.Style {
         color: .Some(text_primary),
@@ -62,25 +115,68 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
     })
     let muted_st = v.style(ui.Style {
         color: .Some(text_muted),
+        font: ui.Font { size_pt: 12.0, ..ui.Font.body() },
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(text_secondary),
         font: ui.Font { size_pt: 12.5, ..ui.Font.body() },
     })
     let name_st = v.style(ui.Style {
         color: .Some(text_primary),
         font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD, explicit_face: true, ..ui.Font.body() },
     })
-    let port_badge_st = v.style(ui.Style {
-        bg: .Some(bg_badge),
-        color: .Some(text_port),
-        radius: 6.0,
-        pad: ui.Insets { left: 10.0, top: 4.0, right: 10.0, bottom: 4.0, specified: true },
+    let dev_badge_st = v.style(ui.Style {
+        bg: .Some(dev_bg),
+        color: .Some(dev_fg),
+        radius: 7.0,
+        pad: ui.Insets { left: 10.0, top: 5.0, right: 10.0, bottom: 5.0, specified: true },
         font: ui.Font { size_pt: 13.5, face: ui.FACE_TABULAR_MONO, explicit_face: true, ..ui.Font.body() },
+    })
+    let db_badge_st = v.style(ui.Style {
+        bg: .Some(db_bg),
+        color: .Some(db_fg),
+        radius: 7.0,
+        pad: ui.Insets { left: 10.0, top: 5.0, right: 10.0, bottom: 5.0, specified: true },
+        font: ui.Font { size_pt: 13.5, face: ui.FACE_TABULAR_MONO, explicit_face: true, ..ui.Font.body() },
+    })
+    let sys_badge_st = v.style(ui.Style {
+        bg: .Some(sys_bg),
+        color: .Some(sys_fg),
+        radius: 7.0,
+        pad: ui.Insets { left: 10.0, top: 5.0, right: 10.0, bottom: 5.0, specified: true },
+        font: ui.Font { size_pt: 13.5, face: ui.FACE_TABULAR_MONO, explicit_face: true, ..ui.Font.body() },
+    })
+    let tag_st = v.style(ui.Style {
+        bg: .Some(pill_bg),
+        color: .Some(text_muted),
+        radius: 4.0,
+        pad: ui.Insets { left: 6.0, top: 2.0, right: 6.0, bottom: 2.0, specified: true },
+        font: ui.Font { size_pt: 10.5, face: ui.FACE_SEMIBOLD, explicit_face: true, ..ui.Font.body() },
     })
     let card_st = v.style(ui.Style {
         bg: .Some(bg_card),
-        border: .Some(border_card),
+        border: .Some(border_subtle),
         border_w: 1.0,
         radius: 10.0,
         pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 10.0, specified: true },
+    })
+    let pill_st = v.style(ui.Style {
+        bg: .Some(pill_bg),
+        hover_bg: .Some(pill_hover),
+        color: .Some(text_secondary),
+        radius: 7.0,
+        pad: ui.Insets { left: 10.0, top: 5.0, right: 10.0, bottom: 5.0, specified: true },
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true, ..ui.Font.body() },
+    })
+    let pill_active_st = v.style(ui.Style {
+        bg: .Some(pill_active_bg),
+        hover_bg: .Some(pill_active_hover),
+        border: .Some(border_accent),
+        border_w: 1.0,
+        color: .Some(text_primary),
+        radius: 7.0,
+        pad: ui.Insets { left: 10.0, top: 5.0, right: 10.0, bottom: 5.0, specified: true },
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD, explicit_face: true, ..ui.Font.body() },
     })
     let action_btn_st = v.style(ui.Style {
         bg: .Some(btn_bg),
@@ -88,7 +184,15 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
         color: .Some(text_primary),
         radius: 6.0,
         pad: ui.Insets { left: 10.0, top: 5.0, right: 10.0, bottom: 5.0, specified: true },
-        font: ui.Font { size_pt: 12.5, ..ui.Font.body() },
+        font: ui.Font { size_pt: 12.0, ..ui.Font.body() },
+    })
+    let open_btn_st = v.style(ui.Style {
+        bg: .Some(btn_open_bg),
+        hover_bg: .Some(btn_open_hover),
+        color: .Some(text_primary),
+        radius: 6.0,
+        pad: ui.Insets { left: 10.0, top: 5.0, right: 10.0, bottom: 5.0, specified: true },
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, explicit_face: true, ..ui.Font.body() },
     })
     let kill_btn_st = v.style(ui.Style {
         bg: .Some(btn_danger),
@@ -96,27 +200,40 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
         color: .Some(text_primary),
         radius: 6.0,
         pad: ui.Insets { left: 10.0, top: 5.0, right: 10.0, bottom: 5.0, specified: true },
-        font: ui.Font { size_pt: 12.5, ..ui.Font.body() },
+        font: ui.Font { size_pt: 12.0, ..ui.Font.body() },
+    })
+    let confirm_btn_st = v.style(ui.Style {
+        bg: .Some(btn_confirm_bg),
+        hover_bg: .Some(btn_confirm_hover),
+        color: .Some(text_primary),
+        radius: 6.0,
+        pad: ui.Insets { left: 10.0, top: 5.0, right: 10.0, bottom: 5.0, specified: true },
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD, explicit_face: true, ..ui.Font.body() },
     })
     let field_st = v.style(ui.Style {
-        bg: .Some(bg_card),
-        border: .Some(border_card),
+        bg: .Some(bg_root),
+        border: .Some(border_subtle),
         border_w: 1.0,
         radius: 8.0,
         color: .Some(text_primary),
         pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 6.0, specified: true },
     })
 
-    let visible = filtered_entries(s.entries, s.filter)
+    let visible = filter_and_sort(s.entries, s.category, s.filter, s.sort)
     let total_count = s.entries.len()
     let shown_count = visible.len()
 
+    let all_st = if s.category == .All { pill_active_st } else { pill_st }
+    let dev_st = if s.category == .Dev { pill_active_st } else { pill_st }
+    let db_st = if s.category == .Database { pill_active_st } else { pill_st }
+    let sys_st = if s.category == .System { pill_active_st } else { pill_st }
+
     v.col("root", ui.Box { style: root_st, w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
-        // Header row
+        // Top Header
         v.row("header", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
             v.col("title_col", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
                 v.text("title", "PortWatch", title_st)
-                v.text("subtitle", "Listening TCP ports on macOS ($shown_count of $total_count)", muted_st)
+                v.text("subtitle", "Showing $shown_count of $total_count listening TCP ports", sub_st)
             }
             v.row("controls", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
                 ui.kit.switch(mut v, "auto_toggle", "Auto 3s", s.auto_refresh, Msg.ToggleAuto, .Dark)
@@ -124,47 +241,79 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
             }
         }
 
-        // Filter input
-        v.field(
-            "filter",
-            "Filter by port, process, PID, or address...",
-            s.filter,
-            ui.FieldSpec { style: field_st },
-            { move text: str => Msg.SetFilter(move text) },
-        )
+        // Unified Filter & Sort Toolbar
+        v.col("toolbar", ui.Box { style: toolbar_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            v.field(
+                "filter",
+                "Search by port, process, PID, user, or host...",
+                s.filter,
+                ui.FieldSpec { style: field_st },
+                { move text: str => Msg.SetFilter(move text) },
+            )
+            v.row("filter_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.row("cat_pills", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.button_styled("cat_all", "All", all_st, Msg.SetCategory(.All))
+                    v.button_styled("cat_dev", "Dev / Web", dev_st, Msg.SetCategory(.Dev))
+                    v.button_styled("cat_db", "Databases", db_st, Msg.SetCategory(.Database))
+                    v.button_styled("cat_sys", "System", sys_st, Msg.SetCategory(.System))
+                }
+                v.button_styled("sort_btn", sort_label(s.sort), pill_st, Msg.CycleSort)
+            }
+        }
 
-        // Scrollable port list
+        // Scrollable Port List
         v.scroll("list_scroll", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
             if visible.is_empty() {
-                v.col("empty_card", ui.Box { style: card_st, w: .Fill, h: .Hug, align: .Center }) { mut v =>
-                    v.text("empty_txt", "No listening TCP ports match your filter.", muted_st)
+                v.col("empty_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                    v.text("empty_txt", "No listening TCP ports match the current filter.", sub_st)
+                    if !s.filter.is_empty() || s.category != .All {
+                        v.button_styled("clear_btn", "Clear Filters", action_btn_st, Msg.ClearFilters)
+                    }
                 }
             } else {
                 for i in 0..visible.len() {
                     let e = visible[i]
+                    let cat = classify_port(e)
+                    let badge_st = match cat {
+                        .Dev => dev_badge_st,
+                        .Database => db_badge_st,
+                        .System => sys_badge_st,
+                    }
+                    let host_label = format_host(e.address)
+                    let is_confirming = if s.confirm_kill_pid is .Some(cpid) { cpid == e.pid } else { false }
                     let row_key = "row_${e.port}_${e.pid}"
+
                     v.row(row_key, ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
                         v.row("left", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-                            v.text("port", ":${e.port}", port_badge_st)
-                            v.col("meta", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
-                                v.text("proc", "${e.process}", name_st)
-                                v.text("details", "PID ${e.pid} · ${e.user} · ${e.address}", muted_st)
+                            v.text("port", ":${e.port}", badge_st)
+                            v.col("meta", ui.Box { w: .Hug, h: .Hug, gap: 3.0 }) { mut v =>
+                                v.row("name_row", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                    v.text("proc", "${e.process}", name_st)
+                                    v.text("tag", category_tag(cat), tag_st)
+                                }
+                                v.text("details", "$host_label · PID ${e.pid} · ${e.user}", muted_st)
                             }
                         }
                         v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                            v.button_styled("copy", "Copy", action_btn_st, Msg.Copy(e.port))
-                            v.button_styled("open", "Open", action_btn_st, Msg.Open(e.port))
-                            v.button_styled("kill", "Kill", kill_btn_st, Msg.Kill(e.pid))
+                            if is_confirming {
+                                v.button_styled("confirm_kill", "Confirm Kill", confirm_btn_st, Msg.ConfirmKill(e.pid))
+                                v.button_styled("cancel_kill", "Cancel", action_btn_st, Msg.CancelKill)
+                            } else {
+                                v.button_styled("copy", "Copy URL", action_btn_st, Msg.Copy(e.port))
+                                let open_st = if cat == .Dev { open_btn_st } else { action_btn_st }
+                                v.button_styled("open", "Open", open_st, Msg.Open(e.port))
+                                v.button_styled("kill", "Kill", kill_btn_st, Msg.ArmKill(e.pid))
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Status footer
+        // Status Footer
         v.row("footer", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
             v.text("status", s.status, muted_st)
-            v.text("brand", "Built with Blood + Metal", muted_st)
+            v.text("brand", "Blood + Metal", muted_st)
         }
     }
 }
@@ -172,67 +321,94 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         provide { ui.WindowHost } {
-        let initial = scan_ports()
-        let count = initial.len()
-        let state = AppState {
-            entries: move initial,
-            filter: "",
-            status: "Found $count listening ports",
-            auto_refresh: false,
-        }
-        ui.app.run(
-            "PortWatch",
-            760.0,
-            520.0,
-            move state,
-            draw,
-            { (mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () =>
-                match move msg {
-                    Msg.Refresh => {
-                        s.entries = scan_ports()
-                        s.status = "Refreshed (${s.entries.len()} listening ports)"
-                    },
-                    Msg.Tick => {
-                        if s.auto_refresh {
+            let initial = scan_ports()
+            let count = initial.len()
+            let state = AppState {
+                entries: move initial,
+                filter: "",
+                status: "Ready · $count listening ports",
+                auto_refresh: false,
+            }
+            ui.app.run(
+                "PortWatch",
+                820.0,
+                580.0,
+                move state,
+                draw,
+                { (mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> () =>
+                    match move msg {
+                        Msg.Refresh => {
+                            s.confirm_kill_pid = .None
                             s.entries = scan_ports()
-                            s.status = "Auto-refreshed (${s.entries.len()} listening ports)"
-                            cmds.after(std.time.seconds(3), Msg.Tick)
-                        }
-                    },
-                    Msg.ToggleAuto => {
-                        s.auto_refresh = !s.auto_refresh
-                        if s.auto_refresh {
-                            s.status = "Auto-refresh enabled (every 3s)"
-                            cmds.after(std.time.seconds(3), Msg.Tick)
-                        } else {
-                            s.status = "Auto-refresh paused"
-                        }
-                    },
-                    Msg.SetFilter(q) => {
-                        s.filter = move q
-                    },
-                    Msg.Copy(port) => {
-                        s.status = copy_url(port)
-                    },
-                    Msg.Open(port) => {
-                        s.status = open_url(port)
-                    },
-                    Msg.Kill(pid) => {
-                        s.status = kill_process(pid)
-                        s.entries = scan_ports()
-                    },
-                }
-            },
-        )
+                            s.status = "Refreshed · ${s.entries.len()} listening ports"
+                        },
+                        Msg.Tick => {
+                            if s.auto_refresh {
+                                s.entries = scan_ports()
+                                s.status = "Auto-refreshed · ${s.entries.len()} listening ports"
+                                cmds.after(std.time.seconds(3), Msg.Tick)
+                            }
+                        },
+                        Msg.ToggleAuto => {
+                            s.auto_refresh = !s.auto_refresh
+                            if s.auto_refresh {
+                                s.status = "Auto-refresh enabled (every 3s)"
+                                cmds.after(std.time.seconds(3), Msg.Tick)
+                            } else {
+                                s.status = "Auto-refresh paused"
+                            }
+                        },
+                        Msg.SetFilter(q) => {
+                            s.filter = move q
+                        },
+                        Msg.SetCategory(cat) => {
+                            s.category = cat
+                            s.confirm_kill_pid = .None
+                        },
+                        Msg.CycleSort => {
+                            s.sort = next_sort_mode(s.sort)
+                            s.status = sort_label(s.sort)
+                        },
+                        Msg.ClearFilters => {
+                            reset_filters(mut s)
+                        },
+                        Msg.Copy(port) => {
+                            s.status = copy_url(port)
+                        },
+                        Msg.Open(port) => {
+                            s.status = open_url(port)
+                        },
+                        Msg.ArmKill(pid) => {
+                            arm_kill(mut s, pid)
+                        },
+                        Msg.CancelKill => {
+                            cancel_kill(mut s)
+                        },
+                        Msg.ConfirmKill(pid) => {
+                            s.confirm_kill_pid = .None
+                            s.status = kill_process(pid)
+                            s.entries = scan_ports()
+                        },
+                    }
+                },
+            )
         }
     }
 }
 
-test "matches_filter matches port, process, and pid" {
-    let e = PortEntry { port: 5173, pid: 4242, process: "node", user: "Alex", address: "127.0.0.1:5173" }
-    assert matches_filter(e, "")
-    assert matches_filter(e, "5173")
-    assert matches_filter(e, "node")
-    assert matches_filter(e, "4242")
-    assert !matches_filter(e, "postgres")
+test "next_sort_mode cycles through Port, Name, and Pid" {
+    assert next_sort_mode(.Port) == .Name
+    assert next_sort_mode(.Name) == .Pid
+    assert next_sort_mode(.Pid) == .Port
+}
+
+test "safe kill confirmation arms and cancels cleanly" {
+    let s = AppState { entries: Vec.new<PortEntry>(), filter: "node", category: .Dev, status: "Ready" }
+    arm_kill(mut s, 4242)
+    assert s.confirm_kill_pid == .Some(4242)
+    cancel_kill(mut s)
+    assert s.confirm_kill_pid == .None
+    reset_filters(mut s)
+    assert s.filter == ""
+    assert s.category == .All
 }
